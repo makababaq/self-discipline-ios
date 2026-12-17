@@ -7,14 +7,17 @@ import { BUILTIN_FOODS } from './data/foodCatalog.js';
 import { MEAL_SECTIONS } from './data/exercisePresets.js';
 import { createSeedData } from './data/seedData.js';
 import { useDailyAi } from './hooks/useDailyAi.js';
+import { useUndoDelete } from './hooks/useUndoDelete.js';
 import { OverviewPage } from './pages/OverviewPage.jsx';
 import { PlanningPage } from './pages/PlanningPage.jsx';
 import { RecordPage } from './pages/RecordPage.jsx';
 import { SettingsPage } from './pages/SettingsPage.jsx';
-import { initNativeUI, storageService } from './services/storageService.js';
+import { initNativeUI, isMealTemplate, storageService } from './services/storageService.js';
 import { calculateAutoTargets } from './utils/calorieCalc.js';
 import { addDays, diffDays, formatDurationShort, getCurrentTimeStr, toLocalDateStr, uid } from './utils/dateAndCalc.js';
 import { haptic } from './utils/haptics.js';
+import { mealItem } from './utils/mealAmounts.js';
+import { captureDailyTargets } from './utils/targetSnapshots.js';
 import { getTrainingSchedule } from './utils/trainingPlan.js';
 import { weightPicker } from './utils/wheelOptions.js';
 
@@ -52,8 +55,22 @@ export default function App() {
 }
 
 function Tracker({ initialData }) {
-  const [data, setData] = useState(initialData);
+  const [data, setStoredData] = useState(initialData);
   const [todayStr, setTodayStr] = useState(toLocalDateStr);
+
+  // Save changes to today's rules together with the edit that caused them.
+  const setData = useCallback((update) => {
+    const today = toLocalDateStr();
+    setStoredData((previous) => {
+      const next = typeof update === 'function' ? update(previous) : update;
+      const targetsChanged = next.weightLogs !== previous.weightLogs ||
+        next.trainingPlan !== previous.trainingPlan ||
+        next.settings.profile !== previous.settings.profile ||
+        next.settings.cycleStartDate !== previous.settings.cycleStartDate ||
+        next.settings.cycleEndDate !== previous.settings.cycleEndDate;
+      return targetsChanged ? captureDailyTargets(next, today) : next;
+    });
+  }, []);
 
   const [activeTab, setActiveTab] = useState('overview');
   const [recordSubTab, setRecordSubTab] = useState('meals'); // 'meals' | 'water' | 'workout' | 'sleepWeight'
@@ -66,7 +83,7 @@ function Tracker({ initialData }) {
 
   // 各类底部弹窗开关
   const [foodSheetMeal, setFoodSheetMeal] = useState(null);
-  const [workoutSheetType, setWorkoutSheetType] = useState(null);
+  const [workoutSheet, setWorkoutSheet] = useState(null);
   const [showCustomFoodSheet, setShowCustomFoodSheet] = useState(false);
   const [showWeightSheet, setShowWeightSheet] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -97,7 +114,11 @@ function Tracker({ initialData }) {
       const now = new Date();
       const nextDay = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
       const today = toLocalDateStr(now);
-      setTodayStr(today);
+      if (today !== todayStr) {
+        setStoredData((previous) => captureDailyTargets(previous, today));
+        setSelectedDate((date) => date === todayStr ? today : date);
+        setTodayStr(today);
+      }
       clearTimeout(timer);
       timer = setTimeout(refreshToday, nextDay - now);
     };
@@ -107,7 +128,7 @@ function Tracker({ initialData }) {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', refreshToday);
     };
-  }, []);
+  }, [todayStr]);
 
   // 轻提示控制器
   const toastRef = useRef(null);
@@ -117,6 +138,7 @@ function Tracker({ initialData }) {
     setToast({ message, type });
     toastRef.current = setTimeout(() => setToast(null), 2200);
   };
+  const { deleteRecord, pendingDelete, undoDelete, clearUndo } = useUndoDelete(data, setData, showToast);
 
   // 合并内置与自定义食物
   const allFoods = useMemo(() => {
@@ -124,14 +146,15 @@ function Tracker({ initialData }) {
     return [...customMarked, ...BUILTIN_FOODS];
   }, [data.customFoods]);
 
-  const weightHistory = useMemo(() => [...data.weightLogs].sort((a, b) =>
+  const weightHistory = useMemo(() => data.weightLogs.filter((log) => log.date <= todayStr).sort((a, b) =>
     b.date.localeCompare(a.date) || b.time.localeCompare(a.time)
-  ), [data.weightLogs]);
+  ), [data.weightLogs, todayStr]);
   const latestWeight = weightHistory[0]?.weightKg ?? data.settings.profile.referenceWeight;
   const targets = useMemo(() => calculateAutoTargets({
     ...data.settings.profile,
     currentWeight: latestWeight
   }), [data.settings.profile, latestWeight]);
+  const selectedTargets = selectedDate < todayStr ? data.targetSnapshots[selectedDate] ?? targets : targets;
   const trainingToday = getTrainingSchedule(data.trainingPlan, data.settings.cycleStartDate, todayStr);
   const previousDayMeals = useMemo(() => {
     const yesterdayStr = addDays(selectedDate, -1);
@@ -217,7 +240,8 @@ function Tracker({ initialData }) {
     const val = parseInt(ml, 10);
     if (!val || val <= 0) return;
     const previousMl = data.waterLogs.reduce((sum, log) => log.date === targetDate ? sum + log.ml : sum, 0);
-    const reachedGoal = previousMl < targets.recommendedWater && previousMl + val >= targets.recommendedWater;
+    const goal = targetDate === todayStr ? targets.recommendedWater : selectedTargets.recommendedWater;
+    const reachedGoal = previousMl < goal && previousMl + val >= goal;
     const entry = { id: uid('w'), date: targetDate, ml: val, time: getCurrentTimeStr(), label };
     setData((prev) => ({
       ...prev,
@@ -227,10 +251,13 @@ function Tracker({ initialData }) {
     showToast(`已记录饮水 +${val}ml`);
   };
 
-  const deleteWaterLog = (id) => {
-    setData((prev) => ({ ...prev, waterLogs: prev.waterLogs.filter((w) => w.id !== id) }));
-    void haptic.delete();
-    showToast('已删除饮水记录');
+  const editRecord = (collection, entry) => {
+    setData((previous) => ({
+      ...previous,
+      [collection]: previous[collection].map((item) => item.id === entry.id ? entry : item)
+    }));
+    void haptic.tap();
+    showToast('已更新记录');
   };
 
   const addMealLog = (entry) => {
@@ -240,22 +267,37 @@ function Tracker({ initialData }) {
     showToast(`已添加 ${entry.name} (${entry.calories} kcal)`);
   };
 
-  const addEstimatedMeals = (mealType, items) => {
+  const saveMealTemplate = (template) => {
+    const saved = { ...template, id: template.id || uid('mt'), items: template.items.map(mealItem) };
+    if (!isMealTemplate(saved)) {
+      showToast('请检查食物名称、克数和营养数据', 'error');
+      return;
+    }
+    setData((previous) => ({
+      ...previous,
+      mealTemplates: template.id
+        ? previous.mealTemplates.map((entry) => entry.id === saved.id ? saved : entry)
+        : [saved, ...previous.mealTemplates]
+    }));
+    void haptic.tap();
+    showToast(template.id ? '已更新套餐' : '已存为常用套餐');
+  };
+
+  const addMealBatch = (mealType, items, templateDate) => {
     const meal = MEAL_SECTIONS.find((section) => section.key === mealType);
     if (!meal || !items.length) return;
 
     const now = new Date();
-    const date = toLocalDateStr(now);
+    const date = templateDate ?? toLocalDateStr(now);
     const time = getCurrentTimeStr(now);
-    const entries = items.map(({ name, grams, calories, protein, carbs, fat }) => ({
-      id: uid('m'), date, time, mealType, name, grams, calories, protein, carbs, fat,
-      foodId: '',
-      portionText: `${grams}g`
+    const entries = items.map((item) => ({
+      ...mealItem(item), id: uid('m'), date, time, mealType
     }));
     setData((previous) => ({ ...previous, mealLogs: [...previous.mealLogs, ...entries] }));
     setSelectedDate(date);
-    void haptic.meal(false);
-    showToast(`已记入今日${meal.label}（${entries.length}项）`);
+    void haptic.meal(Boolean(templateDate));
+    const day = date === todayStr ? '今日' : date.slice(5) + ' ';
+    showToast(`已记入${day}${meal.label}（${entries.length}项）`);
   };
 
   const copyPreviousMeal = (mealType) => {
@@ -271,12 +313,6 @@ function Tracker({ initialData }) {
     showToast(`已复制昨日${mealLabel}（${copies.length}项）`);
   };
 
-  const deleteMealLog = (id) => {
-    setData((prev) => ({ ...prev, mealLogs: prev.mealLogs.filter((m) => m.id !== id) }));
-    void haptic.delete();
-    showToast('已移除饮食记录');
-  };
-
   const addWorkoutLog = (entry) => {
     const firstCompleteToday = entry.date === todayStr && trainingToday.status === 'train' && overviewStats.todayWorkouts.length === 0;
     const saved = { ...entry, id: uid('wk') };
@@ -285,13 +321,11 @@ function Tracker({ initialData }) {
     showToast(`已记录 ${entry.name} (-${entry.caloriesBurned} kcal)`);
   };
 
-  const deleteWorkoutLog = (id) => {
-    setData((prev) => ({ ...prev, workoutLogs: prev.workoutLogs.filter((w) => w.id !== id) }));
-    void haptic.delete();
-    showToast('已删除训练记录');
-  };
-
   const saveSleepLog = (entry) => {
+    if (entry.id) {
+      editRecord('sleepLogs', entry);
+      return;
+    }
     setData((prev) => {
       // 同日同类型主睡眠去重覆盖，午睡允许并存
       const rest = entry.isNap
@@ -300,11 +334,6 @@ function Tracker({ initialData }) {
       return { ...prev, sleepLogs: [{ ...entry, id: uid('sl') }, ...rest] };
     });
     showToast(`已保存睡眠 ${formatDurationShort(entry.durationMin)}`);
-  };
-
-  const deleteSleepLog = (id) => {
-    setData((prev) => ({ ...prev, sleepLogs: prev.sleepLogs.filter((s) => s.id !== id) }));
-    showToast('已删除睡眠记录');
   };
 
   const saveWeightLog = (weightVal, tag, date = selectedDate) => {
@@ -321,22 +350,11 @@ function Tracker({ initialData }) {
     showToast(`已记录体重 ${val.toFixed(1)} kg`);
   };
 
-  const deleteWeightLog = (id) => {
-    setData((prev) => ({ ...prev, weightLogs: prev.weightLogs.filter((w) => w.id !== id) }));
-    void haptic.delete();
-    showToast('已删除体重记录');
-  };
-
   const addCustomFood = (food) => {
     const created = { ...food, id: uid('cf'), isCustom: true };
     setData((prev) => ({ ...prev, customFoods: [created, ...prev.customFoods] }));
     showToast(`已新增自定义食物「${created.name}」`);
     return created;
-  };
-
-  const deleteCustomFood = (id) => {
-    setData((prev) => ({ ...prev, customFoods: prev.customFoods.filter((f) => f.id !== id) }));
-    showToast('已删除自定义食物');
   };
 
   const updateSettings = (patch) => {
@@ -388,6 +406,7 @@ function Tracker({ initialData }) {
   const handleImportJSON = (raw) => {
     try {
       setData(storageService.parseBackup(raw, data));
+      clearUndo();
       setShowImportModal(false);
       showToast('本地数据恢复成功');
     } catch {
@@ -396,6 +415,7 @@ function Tracker({ initialData }) {
   };
 
   const handleReset = () => {
+    clearUndo();
     setData(createSeedData());
     setSelectedDate(todayStr);
     setShowResetModal(false);
@@ -433,7 +453,7 @@ function Tracker({ initialData }) {
         </div>
       )}
 
-      <main key={activeTab} className="min-h-0 flex-1 overflow-y-auto overscroll-none no-scrollbar pb-4">
+      <main key={activeTab} className={`min-h-0 flex-1 overflow-y-auto overscroll-none no-scrollbar ${pendingDelete ? 'pb-16' : 'pb-4'}`}>
         {activeTab === 'overview' && (
           <OverviewPage
             todayStr={todayStr}
@@ -461,22 +481,22 @@ function Tracker({ initialData }) {
             onChangeSubTab={setRecordSubTab}
             data={data}
             previousDayMeals={previousDayMeals}
-            currentWeight={latestWeight}
-            waterGoal={targets.recommendedWater}
-            macroTargets={targets.macros}
+            currentWeight={selectedTargets.weightKg ?? latestWeight}
+            waterGoal={selectedTargets.recommendedWater}
+            macroTargets={selectedTargets.macros}
+            allFoods={allFoods}
+            onEditRecord={editRecord}
+            onDeleteRecord={deleteRecord}
             aiConfig={data.aiConfig}
-            onAddEstimatedMeals={addEstimatedMeals}
+            onAddEstimatedMeals={addMealBatch}
+            onSaveTemplate={saveMealTemplate}
+            onUseTemplate={({ mealType, items }) => addMealBatch(mealType, items, selectedDate)}
             onOpenFoodSheet={(mealType) => setFoodSheetMeal(mealType)}
             onCopyPreviousMeal={copyPreviousMeal}
-            onDeleteMeal={deleteMealLog}
             onAddWater={(ml, label) => addWaterLog(ml, label, selectedDate)}
-            onDeleteWater={deleteWaterLog}
-            onOpenWorkoutSheet={(type) => setWorkoutSheetType(type)}
-            onDeleteWorkout={deleteWorkoutLog}
+            onOpenWorkoutSheet={(category, entry) => setWorkoutSheet({ category, entry })}
             onSaveSleep={saveSleepLog}
-            onDeleteSleep={deleteSleepLog}
             onSaveWeight={saveWeightLog}
-            onDeleteWeight={deleteWeightLog}
           />
         )}
 
@@ -506,7 +526,7 @@ function Tracker({ initialData }) {
             onUpdateSettings={updateSettings}
             onUpdateProfile={updateProfile}
             onOpenAddFood={() => setShowCustomFoodSheet(true)}
-            onDeleteCustomFood={deleteCustomFood}
+            onDeleteCustomFood={(id) => deleteRecord('customFoods', id)}
             onDownloadJSON={handleDownloadJSON}
             onCopyJSON={handleCopyJSON}
             onOpenImport={() => setShowImportModal(true)}
@@ -514,6 +534,17 @@ function Tracker({ initialData }) {
           />
         )}
       </main>
+
+      {pendingDelete && (
+        <div className="relative z-40 shrink-0">
+          <div className="absolute inset-x-4 bottom-2 mx-auto flex max-w-sm items-center justify-between gap-3 rounded-2xl bg-slate-900 pl-4 pr-1 text-[13px] font-medium text-white shadow-lg animate-fadeIn">
+            <span role="status" className="truncate">已删除{pendingDelete.label}</span>
+            <button type="button" onClick={undoDelete} className="shrink-0 rounded-xl px-4 py-3 font-bold text-emerald-300 active:bg-slate-800">
+              撤销
+            </button>
+          </div>
+        </div>
+      )}
 
       <nav
         aria-label="主导航"
@@ -573,14 +604,16 @@ function Tracker({ initialData }) {
 
       {/* ==== 弹窗 2：有氧/无氧训练 MET 计算 ==== */}
       <AddWorkoutBottomSheet
-        open={Boolean(workoutSheetType)}
-        initialType={workoutSheetType || 'cardio'}
+        open={Boolean(workoutSheet)}
+        initialType={workoutSheet?.category || 'cardio'}
+        editing={workoutSheet?.entry}
         selectedDate={selectedDate}
-        currentWeightKg={latestWeight}
-        onClose={() => setWorkoutSheetType(null)}
+        currentWeightKg={selectedTargets.weightKg ?? latestWeight}
+        onClose={() => setWorkoutSheet(null)}
         onAddWorkout={(entry) => {
-          addWorkoutLog(entry);
-          setWorkoutSheetType(null);
+          if (entry.id) editRecord('workoutLogs', entry);
+          else addWorkoutLog(entry);
+          setWorkoutSheet(null);
         }}
       />
 
@@ -613,7 +646,7 @@ function Tracker({ initialData }) {
         open={showResetModal}
         onClose={() => setShowResetModal(false)}
         title="重置本地数据？"
-        subtitle="清空全部记录与自定义食物，并恢复初始目标设置"
+        subtitle="清空记录、套餐和自定义食物，恢复初始设置"
       >
         <div className="space-y-4">
           <p className="text-[13px] text-slate-600 leading-relaxed bg-rose-50/70 border border-rose-100 rounded-2xl p-3.5">

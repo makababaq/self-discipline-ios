@@ -1,12 +1,14 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Droplets, Moon, Scale, Dumbbell, Footprints, Plus, Trash2, ChevronLeft, ChevronRight, Calendar, Star } from 'lucide-react';
 import { INTENSITY_OPTIONS, MEAL_SECTIONS, SLEEP_TAG_OPTIONS, SLEEP_QUALITY_LABELS } from '../data/exercisePresets.js';
 import { addDays, formatChineseHeaderDate, calcSleepMinutes, formatDurationShort, formatDurationCN } from '../utils/dateAndCalc.js';
 import { haptic } from '../utils/haptics.js';
+import { optionsForAmount, resizeMeal } from '../utils/mealAmounts.js';
 import { WeightSparkline } from '../components/CommonUI.jsx';
 import { AiDietEstimator } from '../components/AiDietEstimator.jsx';
+import { MealTemplateSheet, MealTemplateStrip, SaveTemplateButton } from '../components/MealTemplates.jsx';
 import { WheelPickerSheet } from '../components/WheelPickerSheet.jsx';
-import { numberOptions, weightPicker } from '../utils/wheelOptions.js';
+import { numberOptions, weightPicker, withCurrentOption } from '../utils/wheelOptions.js';
 
 const padTime = (value) => String(value).padStart(2, '0');
 const waterColumns = [{ id: 'ml', label: '毫升', options: numberOptions(50, 1500, (ml) => `${ml} ml`, 50) }];
@@ -15,11 +17,41 @@ const timeColumns = [
   { id: 'minute', label: '分钟', options: numberOptions(0, 55, padTime, 5) }
 ];
 const napColumns = [{ id: 'duration', label: '时长', options: numberOptions(10, 180, (minutes) => `${minutes} 分钟`, 5) }];
+const defaultMainSleep = { bedtime: '23:30', wakeTime: '07:00', quality: 4, tags: [] };
+const defaultNap = { bedtime: '13:00', wakeTime: '13:30', quality: 4, tags: [] };
+
+function wakeAfter(bedtime, duration) {
+  const [hour, minute] = bedtime.split(':').map(Number);
+  const end = (hour * 60 + minute + duration) % (24 * 60);
+  return `${padTime(Math.floor(end / 60))}:${padTime(end % 60)}`;
+}
+
 const macroTiles = [
   { key: 'protein', label: '蛋白质', surface: 'bg-orange-50/80', text: 'text-orange-700', fill: 'bg-orange-400' },
   { key: 'carbs', label: '碳水', surface: 'bg-amber-50/80', text: 'text-amber-700', fill: 'bg-amber-400' },
   { key: 'fat', label: '脂肪', surface: 'bg-rose-50/80', text: 'text-rose-700', fill: 'bg-rose-400' }
 ];
+
+function EditableLog({ editLabel, deleteLabel, onEdit, onDelete, children, className = '', dialog = true }) {
+  return (
+    <div className={`flex items-center gap-1 ${className}`}>
+      <button
+        type="button" aria-label={editLabel} aria-haspopup={dialog ? 'dialog' : undefined}
+        onClick={onEdit}
+        className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-lg text-left active:bg-slate-100"
+      >
+        {children}
+        <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+      </button>
+      <button
+        type="button" aria-label={deleteLabel} onClick={onDelete}
+        className="grid h-11 w-9 shrink-0 place-items-center rounded-lg text-slate-400 active:bg-rose-50 active:text-rose-500"
+      >
+        <Trash2 className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  );
+}
 
 function RecordPickerField({ label, value, onClick }) {
   return (
@@ -49,23 +81,24 @@ export function RecordPage({
   data,
   aiConfig,
   onAddEstimatedMeals,
+  onSaveTemplate,
+  onUseTemplate,
   previousDayMeals,
   currentWeight,
   waterGoal,
   macroTargets,
+  allFoods,
+  onEditRecord,
+  onDeleteRecord,
   onOpenFoodSheet,
   onCopyPreviousMeal,
-  onDeleteMeal,
   onAddWater,
-  onDeleteWater,
   onOpenWorkoutSheet,
-  onDeleteWorkout,
   onSaveSleep,
-  onDeleteSleep,
-  onSaveWeight,
-  onDeleteWeight
+  onSaveWeight
 }) {
   const [picker, setPicker] = useState(null);
+  const [templateDraft, setTemplateDraft] = useState(null);
   const isToday = selectedDate === todayStr;
 
   const dayMeals = useMemo(() => data.mealLogs.filter((m) => m.date === selectedDate), [data.mealLogs, selectedDate]);
@@ -94,11 +127,26 @@ export function RecordPage({
   const totalWaterMl = dayWater.reduce((s, w) => s + w.ml, 0);
   const waterPct = Math.min(100, Math.round((totalWaterMl / Math.max(1, waterGoal)) * 100));
 
-  const openWaterPicker = () => setPicker({
-    title: '自定义饮水',
-    initialValues: { ml: 250 },
-    columns: waterColumns,
-    onConfirm: ({ ml }) => onAddWater(ml, '自定义饮水')
+  const editMeal = (meal) => setPicker({
+    title: '编辑食物克数',
+    subtitle: meal.name,
+    initialValues: { grams: meal.grams },
+    columns: [{ id: 'grams', label: '克数', options: optionsForAmount('grams', meal.grams) }],
+    onConfirm: ({ grams }) => {
+      const food = allFoods.find((item) => item.id === meal.foodId);
+      onEditRecord('mealLogs', resizeMeal(meal, grams, food));
+    }
+  });
+
+  const openWaterPicker = (entry) => setPicker({
+    title: entry ? '编辑饮水量' : '自定义饮水',
+    initialValues: { ml: entry?.ml ?? 250 },
+    columns: entry ? [{ ...waterColumns[0], options: withCurrentOption(waterColumns[0].options, entry.ml, 'ml') }] : waterColumns,
+    onConfirm: ({ ml }) => {
+      if (!entry) return onAddWater(ml, '自定义饮水');
+      const label = entry.label.startsWith('快捷饮水 +') ? `快捷饮水 +${ml}ml` : entry.label;
+      onEditRecord('waterLogs', { ...entry, ml, label });
+    }
   });
 
   // 训练汇总
@@ -106,33 +154,46 @@ export function RecordPage({
   const totalWorkoutKcal = dayWorkouts.reduce((s, w) => s + w.caloriesBurned, 0);
 
   // 睡眠表单状态
-  const [bedtime, setBedtime] = useState('23:20');
-  const [wakeTime, setWakeTime] = useState('07:00');
+  const sleepForm = useRef(null);
   const [isNap, setIsNap] = useState(false);
-  const [sleepQuality, setSleepQuality] = useState(4);
-  const [sleepTags, setSleepTags] = useState(['入睡快', '深度好']);
+  const [mainDraft, setMainDraft] = useState(null);
+  const [napDraft, setNapDraft] = useState(null);
+  const draft = isNap ? napDraft : mainDraft;
+  const setDraft = isNap ? setNapDraft : setMainDraft;
+  const mainSleep = daySleeps.find((entry) => !entry.isNap);
+  const sleep = draft ?? (isNap ? defaultNap : mainSleep ?? defaultMainSleep);
+  const { bedtime, wakeTime, quality: sleepQuality, tags: sleepTags } = sleep;
+  const previewSleepMin = calcSleepMinutes(bedtime, wakeTime);
+  const invalidNap = isNap && (previewSleepMin < 10 || previewSleepMin > 180);
 
   useEffect(() => {
     setIsNap(false);
+    setMainDraft(null);
+    setNapDraft(null);
+    setPicker(null);
   }, [selectedDate]);
 
-  useEffect(() => {
-    const main = daySleeps.find((s) => !s.isNap);
-    if (main) {
-      setBedtime(main.bedtime);
-      setWakeTime(main.wakeTime);
-      setSleepQuality(main.quality);
-      setSleepTags(main.tags || []);
-    } else {
-      setBedtime('23:30');
-      setWakeTime('07:00');
-      setSleepQuality(4);
-      setSleepTags([]);
-    }
-  }, [selectedDate, daySleeps]);
+  function editSleep(entry) {
+    setIsNap(entry.isNap);
+    if (entry.isNap) setNapDraft(entry);
+    else setMainDraft(entry);
+    sleepForm.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }
+
+  function deleteSleep(entry) {
+    if (mainDraft?.id === entry.id) setMainDraft(null);
+    if (napDraft?.id === entry.id) setNapDraft(null);
+    onDeleteRecord('sleepLogs', entry.id);
+  }
+
+  function saveSleep() {
+    onSaveSleep({ ...sleep, date: selectedDate, durationMin: previewSleepMin, isNap });
+    setDraft(null);
+  }
 
   const toggleSleepTag = (tag) => {
-    setSleepTags((prev) => (prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]));
+    const tags = sleepTags.includes(tag) ? sleepTags.filter((t) => t !== tag) : [...sleepTags, tag];
+    setDraft({ ...sleep, tags });
     void haptic.tap();
   };
 
@@ -142,15 +203,19 @@ export function RecordPage({
     void haptic.tap();
   };
 
-  const previewSleepMin = calcSleepMinutes(bedtime, wakeTime);
-
-  const openTimePicker = (title, time, onSelect) => {
+  const openTimePicker = (title, field) => {
+    const time = sleep[field];
     const [hour, minute] = time.split(':').map(Number);
     setPicker({
       title,
       initialValues: { hour, minute },
       columns: timeColumns,
-      onConfirm: ({ hour, minute }) => onSelect(`${padTime(hour)}:${padTime(minute)}`)
+      onConfirm: ({ hour, minute }) => {
+        const value = `${padTime(hour)}:${padTime(minute)}`;
+        const next = { ...sleep, [field]: value };
+        if (isNap && field === 'bedtime') next.wakeTime = wakeAfter(value, previewSleepMin);
+        setDraft(next);
+      }
     });
   };
 
@@ -158,11 +223,7 @@ export function RecordPage({
     title: '午睡时长',
     initialValues: { duration: previewSleepMin },
     columns: napColumns,
-    onConfirm: ({ duration }) => {
-      const [hour, minute] = bedtime.split(':').map(Number);
-      const end = (hour * 60 + minute + duration) % (24 * 60);
-      setWakeTime(`${padTime(Math.floor(end / 60))}:${padTime(end % 60)}`);
-    }
+    onConfirm: ({ duration }) => setDraft({ ...sleep, wakeTime: wakeAfter(bedtime, duration) })
   });
 
   const dayWeight = data.weightLogs.find((log) => log.date === selectedDate);
@@ -176,6 +237,12 @@ export function RecordPage({
   const openWeightPicker = () => setPicker({
     title: '记录体重',
     ...weightPicker(weightValue, (weight) => onSaveWeight(weight, weightTag), { min: 30, max: 150.9 })
+  });
+
+  const editWeight = (log) => setPicker({
+    title: '编辑体重',
+    subtitle: log.date,
+    ...weightPicker(log.weightKg, (weightKg) => onEditRecord('weightLogs', { ...log, weightKg }))
   });
 
   return (
@@ -277,7 +344,13 @@ export function RecordPage({
             </dl>
           </div>
 
-          {aiConfig?.enabled && <AiDietEstimator aiConfig={aiConfig} onAddEstimatedMeals={onAddEstimatedMeals} />}
+          {aiConfig?.enabled && (
+            <AiDietEstimator
+              aiConfig={aiConfig} onAddEstimatedMeals={onAddEstimatedMeals}
+              onSaveTemplate={(mealType, items) => setTemplateDraft({ mealType, items })}
+            />
+          )}
+          <MealTemplateStrip templates={data.mealTemplates} onOpen={setTemplateDraft} onUse={onUseTemplate} />
 
           {/* 早餐 / 午餐 / 晚餐 / 加餐 */}
           {MEAL_SECTIONS.map((sec) => {
@@ -326,28 +399,26 @@ export function RecordPage({
                 {items.length > 0 && (
                   <div className="mt-3 pt-2.5 border-t border-slate-100 divide-y divide-slate-50">
                     {items.map((item) => (
-                      <div key={item.id} className="flex items-center justify-between py-2 first:pt-0 last:pb-0">
-                        <div className="min-w-0 pr-2">
-                          <p className="text-[13px] font-semibold text-slate-800 truncate">{item.name}</p>
-                          <p className="text-[11px] text-slate-400 tabular-nums">
+                      <EditableLog
+                        key={item.id} editLabel={`编辑${item.name}克数`} deleteLabel={`删除${item.name}`}
+                        onEdit={() => editMeal(item)} onDelete={() => onDeleteRecord('mealLogs', item.id)}
+                        className="py-1 first:pt-0 last:pb-0"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-[13px] font-semibold text-slate-800 truncate">{item.name}</span>
+                          <span className="block text-[11px] text-slate-400 tabular-nums">
                             {item.portionText || `${item.grams}g`} · 蛋{item.protein}g 碳{item.carbs}g
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <span className="text-[13px] font-bold text-slate-900 tabular-nums">
-                            {item.calories}
-                            <span className="text-[10px] font-normal text-slate-400 ml-0.5">kcal</span>
                           </span>
-                          <button
-                            onClick={() => onDeleteMeal(item.id)}
-                            className="w-7 h-7 rounded-full text-slate-300 hover:text-rose-500 hover:bg-rose-50 flex items-center justify-center transition"
-                            aria-label="删除"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
+                        </span>
+                        <span className="shrink-0 text-[13px] font-bold text-slate-900 tabular-nums">
+                          {item.calories}
+                          <span className="text-[10px] font-normal text-slate-400 ml-0.5">kcal</span>
+                        </span>
+                      </EditableLog>
                     ))}
+                    <div className="flex justify-end pt-1.5">
+                      <SaveTemplateButton label={sec.label} onClick={() => setTemplateDraft({ mealType: sec.key, items })} />
+                    </div>
                   </div>
                 )}
               </div>
@@ -410,7 +481,7 @@ export function RecordPage({
               ))}
             </div>
 
-            <RecordPickerField label="自定义饮水" onClick={openWaterPicker} />
+            <RecordPickerField label="自定义饮水" onClick={() => openWaterPicker()} />
           </div>
 
           <div className="rounded-2xl bg-white border border-slate-100 p-4 shadow-[0_2px_12px_rgba(15,23,42,0.025)]">
@@ -420,22 +491,15 @@ export function RecordPage({
             ) : (
               <div className="divide-y divide-slate-100">
                 {dayWater.map((item) => (
-                  <div key={item.id} className="flex items-center justify-between py-2.5">
-                    <div className="flex items-center gap-3">
-                      <span className="text-[11px] font-semibold text-slate-400 tabular-nums w-10">{item.time}</span>
-                      <div className="w-2 h-2 rounded-full bg-sky-400" />
-                      <span className="text-[13px] font-medium text-slate-700">{item.label}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-bold text-sky-600 tabular-nums">+{item.ml} ml</span>
-                      <button
-                        onClick={() => onDeleteWater(item.id)}
-                        className="w-7 h-7 rounded-full text-slate-300 hover:text-rose-500 hover:bg-rose-50 flex items-center justify-center transition"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  <EditableLog
+                    key={item.id} editLabel="编辑饮水量" deleteLabel="删除饮水记录"
+                    onEdit={() => openWaterPicker(item)} onDelete={() => onDeleteRecord('waterLogs', item.id)}
+                  >
+                    <span className="text-[11px] font-semibold text-slate-400 tabular-nums w-10">{item.time}</span>
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-sky-400" />
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-700">{item.label}</span>
+                    <span className="shrink-0 text-[13px] font-bold text-sky-600 tabular-nums">+{item.ml} ml</span>
+                  </EditableLog>
                 ))}
               </div>
             )}
@@ -503,39 +567,31 @@ export function RecordPage({
                   const isCardio = w.category === 'cardio';
                   const intLabel = INTENSITY_OPTIONS.find((o) => o.key === w.intensity)?.label || '中强度';
                   return (
-                    <div
+                    <EditableLog
                       key={w.id}
-                      className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-100"
+                      editLabel={`编辑${w.name}训练记录`} deleteLabel={`删除${w.name}训练记录`}
+                      onEdit={() => onOpenWorkoutSheet(w.category, w)}
+                      onDelete={() => onDeleteRecord('workoutLogs', w.id)}
+                      className="py-1.5 pl-2.5 pr-1 rounded-xl bg-slate-50 border border-slate-100"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className={`text-[10px] font-bold px-2 py-1 rounded-lg shrink-0 ${
-                            isCardio ? 'bg-emerald-100 text-emerald-700' : 'bg-teal-100 text-teal-700'
-                          }`}
-                        >
-                          {isCardio ? '有氧' : '无氧'}
+                      <span
+                        className={`text-[10px] font-bold px-2 py-1 rounded-lg shrink-0 ${
+                          isCardio ? 'bg-emerald-100 text-emerald-700' : 'bg-teal-100 text-teal-700'
+                        }`}
+                      >
+                        {isCardio ? '有氧' : '无氧'}
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[13px] font-bold text-slate-900 truncate">{w.name}</span>
+                        <span className="block text-[11px] text-slate-400 tabular-nums">
+                          {w.durationMin}分钟 · {intLabel} · MET {w.met}
                         </span>
-                        <div className="min-w-0">
-                          <p className="text-[13px] font-bold text-slate-900 truncate">{w.name}</p>
-                          <p className="text-[11px] text-slate-400 tabular-nums">
-                            {w.durationMin}分钟 · {intLabel} · MET {w.met}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-[14px] font-extrabold text-emerald-600 tabular-nums">
-                          -{w.caloriesBurned}
-                          <span className="text-[10px] font-normal text-slate-400 ml-0.5">kcal</span>
-                        </span>
-                        <button
-                          onClick={() => onDeleteWorkout(w.id)}
-                          aria-label={`删除${w.name}训练记录`}
-                          className="w-7 h-7 rounded-full text-slate-300 hover:text-rose-500 hover:bg-rose-50 flex items-center justify-center transition"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
+                      </span>
+                      <span className="shrink-0 text-[14px] font-extrabold text-emerald-600 tabular-nums">
+                        -{w.caloriesBurned}
+                        <span className="text-[10px] font-normal text-slate-400 ml-0.5">kcal</span>
+                      </span>
+                    </EditableLog>
                   );
                 })}
               </div>
@@ -548,7 +604,7 @@ export function RecordPage({
       {subTab === 'sleepWeight' && (
         <div className="space-y-4">
           {/* 睡眠记录卡片 */}
-          <div className="rounded-2xl bg-white border border-slate-100 p-4 shadow-[0_2px_12px_rgba(15,23,42,0.025)] space-y-3.5">
+          <div ref={sleepForm} className="scroll-mt-28 rounded-2xl bg-white border border-slate-100 p-4 shadow-[0_2px_12px_rgba(15,23,42,0.025)] space-y-3.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-500 flex items-center justify-center">
@@ -584,12 +640,15 @@ export function RecordPage({
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <RecordPickerField label="入睡时间" value={bedtime} onClick={() => openTimePicker('入睡时间', bedtime, setBedtime)} />
-              <RecordPickerField label="起床时间" value={wakeTime} onClick={() => openTimePicker('起床时间', wakeTime, setWakeTime)} />
+              <RecordPickerField label="入睡时间" value={bedtime} onClick={() => openTimePicker('入睡时间', 'bedtime')} />
+              <RecordPickerField label="起床时间" value={wakeTime} onClick={() => openTimePicker('起床时间', 'wakeTime')} />
             </div>
 
             {isNap ? (
-              <RecordPickerField label="午睡时长" value={formatDurationCN(previewSleepMin)} onClick={openNapDurationPicker} />
+              <div className="space-y-1.5">
+                <RecordPickerField label="午睡时长" value={formatDurationCN(previewSleepMin)} onClick={openNapDurationPicker} />
+                {invalidNap && <p className="text-xs text-rose-600" role="alert">请选择 10 至 180 分钟的午睡时长</p>}
+              </div>
             ) : (
               <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-indigo-50/70">
                 <span className="text-[12px] text-indigo-700 font-medium">预计睡眠时长</span>
@@ -608,7 +667,7 @@ export function RecordPage({
                     key={star}
                     onClick={() => {
                       if (sleepQuality === star) return;
-                      setSleepQuality(star);
+                      setDraft({ ...sleep, quality: star });
                       void haptic.tap();
                     }}
                     className="p-0.5 active:scale-90 transition"
@@ -650,54 +709,50 @@ export function RecordPage({
               </div>
             </div>
 
-            <button
-              onClick={() =>
-                onSaveSleep({
-                  date: selectedDate,
-                  bedtime,
-                  wakeTime,
-                  durationMin: previewSleepMin,
-                  isNap,
-                  quality: sleepQuality,
-                  tags: sleepTags
-                })
-              }
-              className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[13px] font-bold shadow-sm shadow-indigo-200 active:scale-[0.98] transition"
-            >
-              保存睡眠记录
-            </button>
+            <div className="flex gap-2">
+              {draft?.id && (
+                <button type="button" onClick={() => setDraft(null)} className="rounded-xl bg-slate-100 px-5 py-3 text-[13px] font-semibold text-slate-600">
+                  取消
+                </button>
+              )}
+              <button
+                type="button" onClick={saveSleep} disabled={invalidNap || !previewSleepMin}
+                className="flex-1 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[13px] font-bold shadow-sm transition active:scale-[0.98] disabled:opacity-40"
+              >
+                {draft?.id ? '保存修改' : '保存睡眠记录'}
+              </button>
+            </div>
 
             {daySleeps.length > 0 && (
               <div className="pt-2 border-t border-slate-100 space-y-2">
                 {daySleeps.map((s) => (
-                  <div key={s.id} className="bg-slate-50 rounded-xl p-2.5 space-y-1.5">
-                    <div className="flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
+                  <EditableLog
+                    key={s.id} dialog={false}
+                    editLabel={`编辑${s.isNap ? '午睡' : '主睡眠'} ${s.bedtime}`}
+                    deleteLabel={`删除${s.isNap ? '午睡' : '主睡眠'} ${s.bedtime}`}
+                    onEdit={() => editSleep(s)} onDelete={() => deleteSleep(s)}
+                    className="rounded-xl bg-slate-50 py-2 pl-2.5 pr-1"
+                  >
+                    <span className="min-w-0 flex-1 space-y-1.5">
+                      <span className="flex flex-wrap items-center gap-2 text-xs">
                         <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 font-bold text-[10px]">
                           {s.isNap ? '午睡' : '主睡眠'}
                         </span>
                         <span className="font-bold text-slate-800 tabular-nums">
                           {s.bedtime} → {s.wakeTime} ({formatDurationShort(s.durationMin)})
                         </span>
-                      </div>
-                      <button onClick={() => onDeleteSleep(s.id)} className="text-slate-300 hover:text-rose-500 p-1">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                    <div className="flex items-center justify-between text-[10px] text-slate-500">
-                      <span className="inline-flex items-center gap-0.5 text-amber-500 font-semibold">
-                        {'★'.repeat(s.quality)}
-                        <span className="text-slate-400 ml-1">{SLEEP_QUALITY_LABELS[s.quality]}</span>
                       </span>
-                      <div className="flex flex-wrap gap-1 justify-end">
+                      <span className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
+                        <span className="font-semibold text-amber-500">{'★'.repeat(s.quality)}</span>
+                        <span className="mr-auto text-slate-400">{SLEEP_QUALITY_LABELS[s.quality]}</span>
                         {(s.tags || []).map((t) => (
                           <span key={t} className="px-1.5 py-0.5 rounded bg-white text-indigo-600 border border-indigo-100">
                             {t}
                           </span>
                         ))}
-                      </div>
-                    </div>
-                  </div>
+                      </span>
+                    </span>
+                  </EditableLog>
                 ))}
               </div>
             )}
@@ -753,30 +808,40 @@ export function RecordPage({
                 .sort((a, b) => b.date.localeCompare(a.date))
                 .slice(0, 6)
                 .map((w) => (
-                  <div key={w.id} className="flex items-center justify-between py-1.5 text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-slate-500 tabular-nums">{w.date}</span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">{w.tag}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13px] font-bold text-slate-900 tabular-nums">
-                        {w.weightKg.toFixed(1)} kg
-                      </span>
-                      <button onClick={() => onDeleteWeight(w.id)} className="text-slate-300 hover:text-rose-500 p-1">
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
+                  <EditableLog
+                    key={w.id} editLabel={`编辑${w.date}体重`} deleteLabel={`删除${w.date}体重`}
+                    onEdit={() => editWeight(w)} onDelete={() => onDeleteRecord('weightLogs', w.id)}
+                    className="text-xs"
+                  >
+                    <span className="font-semibold text-slate-500 tabular-nums">{w.date}</span>
+                    <span className="mr-auto truncate text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-500">{w.tag}</span>
+                    <span className="shrink-0 text-[13px] font-bold text-slate-900 tabular-nums">
+                      {w.weightKg.toFixed(1)} kg
+                    </span>
+                  </EditableLog>
                 ))}
             </div>
           </div>
         </div>
       )}
 
+      {templateDraft && (
+        <MealTemplateSheet
+          initial={templateDraft}
+          templates={data.mealTemplates}
+          allFoods={allFoods}
+          dateLabel={isToday ? '今日' : selectedDate.slice(5) + ' '}
+          onClose={() => setTemplateDraft(null)}
+          onUse={onUseTemplate}
+          onSave={onSaveTemplate}
+          onDelete={() => onDeleteRecord('mealTemplates', templateDraft.id)}
+        />
+      )}
       {picker && (
         <WheelPickerSheet
           open
           title={picker.title}
+          subtitle={picker.subtitle}
           initialValues={picker.initialValues}
           columns={picker.columns}
           onClose={() => setPicker(null)}

@@ -1,8 +1,10 @@
 import { EXTRA_FOOD_CATEGORIES, EXTRA_FOODS } from './expandedFoodLibrary.js';
+import { EVERYDAY_FOOD_CATEGORIES, EVERYDAY_FOODS } from './everydayFoods.js';
 
 export const FOOD_CATEGORIES = [
   '全部',
   ...EXTRA_FOOD_CATEGORIES,
+  ...EVERYDAY_FOOD_CATEGORIES,
   '主食谷物',
   '肉蛋禽',
   '水产海鲜',
@@ -169,6 +171,11 @@ function mergeFoodLibrary() {
       keywords: [existing.keywords, aliases].filter(Boolean).join(' '),
       additionalCategories: [...additionalCategories]
     });
+  }
+
+  for (const food of EVERYDAY_FOODS) {
+    const key = nameKey(food.name);
+    if (!foodsByName.has(key)) foodsByName.set(key, food);
   }
 
   return [...foodsByName.values()];

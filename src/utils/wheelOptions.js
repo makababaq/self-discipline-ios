@@ -5,6 +5,11 @@ export function numberOptions(min, max, format = String, step = 1) {
   });
 }
 
+export function withCurrentOption(options, value, unit) {
+  if (options.some((option) => option.value === value)) return options;
+  return [...options, { value, label: `${value} ${unit}` }].sort((a, b) => a.value - b.value);
+}
+
 const decimals = numberOptions(0, 9, (value) => `.${value}`);
 
 export function weightPicker(weight, onSelect, { min = 25, max = 250 } = {}) {

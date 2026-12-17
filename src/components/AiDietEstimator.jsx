@@ -2,12 +2,9 @@ import { useRef, useState } from 'react';
 import { Sparkles, X } from 'lucide-react';
 import { MEAL_SECTIONS } from '../data/exercisePresets.js';
 import { estimateFoodCalories } from '../utils/aiService.js';
-import { haptic } from '../utils/haptics.js';
-import { numberOptions } from '../utils/wheelOptions.js';
+import { optionsForAmount, resizeMeal } from '../utils/mealAmounts.js';
+import { MealTypeChips, SaveTemplateButton } from './MealTemplates.jsx';
 import { WheelPickerSheet } from './WheelPickerSheet.jsx';
-
-const gramOptions = [{ value: 1, label: '1 g' }, ...numberOptions(5, 2000, (value) => `${value} g`, 5)];
-const calorieOptions = numberOptions(0, 3000, (value) => `${value} kcal`, 10);
 
 function defaultMealType() {
   const hour = new Date().getHours();
@@ -17,29 +14,7 @@ function defaultMealType() {
   return 'snack';
 }
 
-function optionsForAmount(field, currentValue) {
-  const isGrams = field === 'grams';
-  const options = isGrams ? gramOptions : calorieOptions;
-  if (options.some(({ value }) => value === currentValue)) return options;
-  return [...options, { value: currentValue, label: `${currentValue} ${isGrams ? 'g' : 'kcal'}` }]
-    .sort((first, second) => first.value - second.value);
-}
-
-function resizeEstimate(item, grams) {
-  if (grams === item.grams) return item;
-  const scale = grams / item.grams;
-  const macro = (value) => Math.round(value * scale * 10) / 10;
-  return {
-    ...item,
-    grams,
-    calories: Math.round(item.calories * scale),
-    protein: macro(item.protein),
-    carbs: macro(item.carbs),
-    fat: macro(item.fat)
-  };
-}
-
-function EstimateReview({ initialItems, onClose, onSave }) {
+function EstimateReview({ initialItems, onClose, onSave, onSaveTemplate }) {
   const [items, setItems] = useState(initialItems);
   const [mealType, setMealType] = useState(defaultMealType);
   const [picker, setPicker] = useState(null);
@@ -51,16 +26,10 @@ function EstimateReview({ initialItems, onClose, onSave }) {
   function applyAmount({ value }) {
     setItems((previous) => previous.map((item) => {
       if (item.tempId !== picker.id) return item;
-      return isGrams ? resizeEstimate(item, value) : { ...item, calories: value };
+      if (isGrams) return resizeMeal(item, value);
+      return value === item.calories ? item : { ...item, calories: value, portionBasis: undefined };
     }));
     setPicker(null);
-  }
-
-  function saveItems() {
-    if (!items.length) return;
-    onSave(mealType, items.map(({ name, grams, calories, protein, carbs, fat }) => ({
-      name, grams, calories, protein, carbs, fat
-    })));
   }
 
   return (
@@ -126,33 +95,16 @@ function EstimateReview({ initialItems, onClose, onSave }) {
             </ul>
           )}
 
-          <fieldset>
-            <legend className="mb-2 text-xs font-semibold text-slate-600">记入今天的餐次</legend>
-            <div className="grid grid-cols-4 gap-1.5">
-              {MEAL_SECTIONS.map(({ key, label }) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={mealType === key}
-                  onClick={() => {
-                    if (mealType === key) return;
-                    setMealType(key);
-                    void haptic.tap();
-                  }}
-                  className={`rounded-full border px-2 py-1.5 text-xs font-semibold transition active:scale-95 ${
-                    mealType === key ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-slate-50 text-slate-600'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </fieldset>
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-600">记入今天的餐次</span>
+            {!!items.length && <SaveTemplateButton label="估算结果" onClick={() => onSaveTemplate(mealType, items)} />}
+          </div>
+          <MealTypeChips value={mealType} onChange={setMealType} />
 
           <button
             type="button"
             disabled={!items.length}
-            onClick={saveItems}
+            onClick={() => onSave(mealType, items)}
             className="w-full rounded-xl bg-slate-900 px-3 py-3 text-sm font-bold text-white shadow-sm transition active:scale-[0.98] disabled:opacity-40"
           >
             一键记入 · 今日{mealLabel} · {totalCalories} kcal
@@ -178,7 +130,7 @@ function EstimateReview({ initialItems, onClose, onSave }) {
   );
 }
 
-export function AiDietEstimator({ aiConfig, onAddEstimatedMeals }) {
+export function AiDietEstimator({ aiConfig, onAddEstimatedMeals, onSaveTemplate }) {
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -244,7 +196,9 @@ export function AiDietEstimator({ aiConfig, onAddEstimatedMeals }) {
         </div>
         {error && <p role="alert" className="break-words text-xs text-rose-600">{error}</p>}
       </form>
-      {reviewItems && <EstimateReview initialItems={reviewItems} onClose={() => setReviewItems(null)} onSave={save} />}
+      {reviewItems && (
+        <EstimateReview initialItems={reviewItems} onClose={() => setReviewItems(null)} onSave={save} onSaveTemplate={onSaveTemplate} />
+      )}
     </div>
   );
 }

@@ -30,6 +30,7 @@ export function getDisciplineProgress(data, targets, todayStr) {
   const todayOffset = diffDays(cycleStartDate, todayStr);
   const totalsByDate = getDailyTotals(data);
   let eligibleDays = 0;
+  let assessedDays = 0;
   let completedDays = 0;
   let streak = 0;
 
@@ -38,22 +39,30 @@ export function getDisciplineProgress(data, targets, todayStr) {
     if (index > todayOffset) return { date, isToday: false, isFuture: true, completedCount: null };
 
     const totals = totalsByDate.get(date) ?? emptyDay;
+    const isToday = index === todayOffset;
+    const snapshot = !isToday ? data.targetSnapshots?.[date] : null;
+    const dailyTargets = snapshot ?? targets;
     const netCalories = totals.intake - totals.burned;
-    const nutritionMet = totals.hasMeal && (targets.goalMode === 'surplus'
-      ? netCalories >= targets.targetCalories - 150
-      : netCalories <= targets.targetCalories + 100);
-    const hydrationMet = totals.water >= targets.recommendedWater * 0.85;
-    const restDay = getTrainingSchedule(trainingPlan, cycleStartDate, date).status === 'rest';
+    const nutritionMet = totals.hasMeal && (dailyTargets.goalMode === 'surplus'
+      ? netCalories >= dailyTargets.targetCalories - 150
+      : netCalories <= dailyTargets.targetCalories + 100);
+    const hydrationMet = totals.water >= dailyTargets.recommendedWater * 0.85;
+    const restDay = snapshot?.restDay ?? (getTrainingSchedule(trainingPlan, cycleStartDate, date).status === 'rest');
     const trainingMet = restDay || totals.hasWorkout;
     const completedCount = Number(nutritionMet) + Number(hydrationMet) + Number(trainingMet);
     const full = completedCount === 3;
 
     eligibleDays += 1;
-    completedDays += Number(full);
-    streak = full ? streak + 1 : 0;
+    // Today's dot updates live. An unfinished day only breaks the streak at local midnight.
+    if (!isToday || full) {
+      assessedDays += 1;
+      completedDays += Number(full);
+      streak = full ? streak + 1 : 0;
+    }
 
-    return { date, isToday: index === todayOffset, isFuture: false, nutritionMet, hydrationMet, trainingMet, restDay, completedCount };
+    return { date, isToday, isFuture: false, nutritionMet, hydrationMet, trainingMet, restDay, completedCount };
   });
 
-  return { days, eligibleDays, completedDays, rate: eligibleDays ? Math.round(completedDays / eligibleDays * 100) : 0, streak };
+  const rate = assessedDays ? Math.round(completedDays / assessedDays * 100) : 0;
+  return { days, eligibleDays, completedDays, rate, streak };
 }

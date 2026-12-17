@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchDailyBrief, fetchDailyQuote } from '../utils/aiService.js';
 import { toLocalDateStr } from '../utils/dateAndCalc.js';
 import { getDisciplineProgress } from '../utils/disciplineProgress.js';
@@ -10,33 +10,31 @@ export function useDailyAi({ data, todayStr, targets, stats, trainingToday, acti
   const visible = aiConfig.enabled && Boolean(aiConfig.apiKey.trim());
   const configured = visible && Boolean(aiConfig.baseUrl.trim() && aiConfig.model.trim());
   const hasBriefData = todayMeals.length > 0 || sleepMinutes > 0;
-  const fingerprint = `${todayStr}|${todayIntake}|${todayMeals.length}|${Math.round(todayMacros.protein)}|${sleepMinutes}`;
+  const { protein, carbs, fat } = todayMacros;
+  const briefContext = useMemo(() => ({
+    goalLabel: targets.goalLabel,
+    targetCalories: targets.targetCalories,
+    intakeKcal: todayIntake,
+    burnedKcal: todayBurned,
+    netKcal: netCalories,
+    protein: Math.round(protein),
+    carbs: Math.round(carbs),
+    fat: Math.round(fat),
+    targetProtein: targets.macros.protein,
+    targetCarbs: targets.macros.carbs,
+    targetFat: targets.macros.fat,
+    sleepHours: Number((sleepMinutes / 60).toFixed(1)),
+    targetSleep: settings.dailySleepGoalHours
+  }), [targets, todayIntake, todayBurned, netCalories, protein, carbs, fat, sleepMinutes, settings.dailySleepGoalHours]);
+  // Keep the cache key in sync with every value sent in the brief.
+  const fingerprint = JSON.stringify([todayStr, todayMeals.length, sleepMinutes, briefContext]);
   const cachedBrief = dailyBrief.date === todayStr && dailyBrief.fingerprint === fingerprint ? dailyBrief.text : '';
 
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefFailed, setBriefFailed] = useState(false);
   const [refreshCount, setRefreshCount] = useState(0);
   const refreshRequested = useRef(false);
-  const briefContext = useRef(null);
   const quoteAttemptDate = useRef('');
-
-  useEffect(() => {
-    briefContext.current = {
-      goalLabel: targets.goalLabel,
-      targetCalories: targets.targetCalories,
-      intakeKcal: todayIntake,
-      burnedKcal: todayBurned,
-      netKcal: netCalories,
-      protein: Math.round(todayMacros.protein),
-      carbs: Math.round(todayMacros.carbs),
-      fat: Math.round(todayMacros.fat),
-      targetProtein: targets.macros.protein,
-      targetCarbs: targets.macros.carbs,
-      targetFat: targets.macros.fat,
-      sleepHours: Number((sleepMinutes / 60).toFixed(1)),
-      targetSleep: settings.dailySleepGoalHours
-    };
-  }, [targets, todayIntake, todayBurned, netCalories, todayMacros, sleepMinutes, settings.dailySleepGoalHours]);
 
   useEffect(() => {
     const manual = refreshRequested.current;
@@ -51,7 +49,7 @@ export function useDailyAi({ data, todayStr, targets, stats, trainingToday, acti
     setBriefLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const text = await fetchDailyBrief(aiConfig, briefContext.current);
+        const text = await fetchDailyBrief(aiConfig, briefContext);
         if (!active || toLocalDateStr() !== todayStr) return;
         setData((previous) => previous.aiConfig === aiConfig ? {
           ...previous,
@@ -68,7 +66,7 @@ export function useDailyAi({ data, todayStr, targets, stats, trainingToday, acti
       active = false;
       clearTimeout(timer);
     };
-  }, [aiConfig, configured, hasBriefData, cachedBrief, todayStr, fingerprint, refreshCount, setData]);
+  }, [aiConfig, configured, hasBriefData, cachedBrief, todayStr, fingerprint, briefContext, refreshCount, setData]);
 
   useEffect(() => {
     if (activeTab !== 'planning' || !configured || dailyQuote.date === todayStr || quoteAttemptDate.current === todayStr) return;

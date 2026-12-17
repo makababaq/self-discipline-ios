@@ -3,9 +3,12 @@ import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Preferences } from '@capacitor/preferences';
 import { Share } from '@capacitor/share';
 import { StatusBar, Style } from '@capacitor/status-bar';
+import { MEAL_SECTIONS } from '../data/exercisePresets.js';
 import { createAiCache, createSeedData, DATA_VERSION } from '../data/seedData.js';
 import { DEFAULT_AI_CONFIG } from '../utils/aiService.js';
 import { DEFAULT_PROFILE, GOAL_PRESETS } from '../utils/calorieCalc.js';
+import { toLocalDateStr } from '../utils/dateAndCalc.js';
+import { captureDailyTargets } from '../utils/targetSnapshots.js';
 import { createTrainingPlan } from '../utils/trainingPlan.js';
 
 export const STORAGE_KEY = 'discipline_ios_tracker_v2';
@@ -39,15 +42,29 @@ const profileFields = {
 
 const datedLogFields = { id: isText, date: isDate };
 const macroFields = { protein: isNumber, carbs: isNumber, fat: isNumber };
+const portionFields = { grams: isPositive, calories: isNumber, ...macroFields };
+const mealItemFields = {
+  foodId: isText, name: isText, portionText: isText, ...portionFields,
+  portionBasis: (value) => value === undefined || hasFields(value, portionFields)
+};
+const templateFields = {
+  id: isNonEmptyText, name: isNonEmptyText,
+  mealType: (value) => MEAL_SECTIONS.some(({ key }) => key === value),
+  items: (value) => Array.isArray(value) && value.length > 0 && value.every((item) =>
+    hasFields(item, mealItemFields) && isNonEmptyText(item.name) &&
+    item.calories >= 0 && item.protein >= 0 && item.carbs >= 0 && item.fat >= 0)
+};
+const snapshotFields = {
+  weightKg: isPositive, targetCalories: isPositive, recommendedWater: isPositive, restDay: isBoolean,
+  goalMode: (mode) => ['deficit', 'maintain', 'surplus'].includes(mode),
+  macros: (value) => hasFields(value, macroFields)
+};
 const collectionFields = {
   customFoods: {
     id: isText, name: isText, category: isText, kcalPer100g: isNumber,
     unitName: isText, unitGrams: isNumber, keywords: isText, ...macroFields
   },
-  mealLogs: {
-    ...datedLogFields, mealType: isText, foodId: isText, name: isText, grams: isNumber,
-    portionText: isText, calories: isNumber, time: isText, ...macroFields
-  },
+  mealLogs: { ...datedLogFields, mealType: isText, time: isText, ...mealItemFields, grams: isNumber },
   waterLogs: { ...datedLogFields, ml: isNumber, time: isText, label: isText },
   workoutLogs: {
     ...datedLogFields, category: isText, presetKey: isText, name: isText, durationMin: isNumber,
@@ -62,6 +79,10 @@ const collectionFields = {
 
 function hasFields(value, fields) {
   return isObject(value) && Object.entries(fields).every(([key, check]) => check(value[key]));
+}
+
+export function isMealTemplate(value) {
+  return hasFields(value, templateFields);
 }
 
 function isTrainingPlan(value) {
@@ -109,7 +130,7 @@ function serializeBackup(data) {
 
 function decodeBackup(raw) {
   const data = JSON.parse(raw.replace(/^\uFEFF/, ''));
-  if (!isObject(data) || ![2, 3, 4, DATA_VERSION].includes(data.version) || !hasFields(data.settings, settingsFields)) {
+  if (!isObject(data) || ![2, 3, 4, 5, DATA_VERSION].includes(data.version) || !hasFields(data.settings, settingsFields)) {
     throw new Error('备份缺少有效的版本或设置');
   }
 
@@ -117,6 +138,12 @@ function decodeBackup(raw) {
     if (!Array.isArray(data[key]) || !data[key].every((entry) => hasFields(entry, fields))) {
       throw new Error(`备份记录无效 (${key})`);
     }
+  }
+
+  const { mealTemplates = [] } = data;
+  if (!Array.isArray(mealTemplates) || !mealTemplates.every(isMealTemplate) ||
+      new Set(mealTemplates.map(({ id }) => id)).size !== mealTemplates.length) {
+    throw new Error('备份中的常用套餐无效');
   }
 
   let settings = data.settings;
@@ -138,16 +165,23 @@ function decodeBackup(raw) {
     : data.trainingPlan;
   if (!isTrainingPlan(trainingPlan)) throw new Error('备份缺少有效的训练安排');
 
+  const targetSnapshots = isObject(data.targetSnapshots)
+    ? Object.fromEntries(Object.entries(data.targetSnapshots).filter(([date, entry]) =>
+        isDate(date) && hasFields(entry, snapshotFields)))
+    : {};
+  const restored = captureDailyTargets({
+    ...data,
+    version: DATA_VERSION,
+    settings,
+    trainingPlan,
+    targetSnapshots,
+    mealTemplates,
+    aiConfig: normalizeAiConfig(data.aiConfig),
+    aiCache: normalizeAiCache(data.aiCache)
+  }, toLocalDateStr());
   return {
-    data: {
-      ...data,
-      version: DATA_VERSION,
-      settings,
-      trainingPlan,
-      aiConfig: normalizeAiConfig(data.aiConfig),
-      aiCache: normalizeAiCache(data.aiCache)
-    },
-    migrated: data.version !== DATA_VERSION
+    data: restored,
+    migrated: data.version !== DATA_VERSION || Object.keys(restored.targetSnapshots).length !== Object.keys(targetSnapshots).length
   };
 }
 

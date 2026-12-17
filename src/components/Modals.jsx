@@ -4,8 +4,9 @@ import { FOOD_CATEGORIES, BUILTIN_FOODS } from '../data/foodCatalog.js';
 import { WORKOUT_PRESETS, INTENSITY_OPTIONS, MEAL_SECTIONS } from '../data/exercisePresets.js';
 import { getCurrentTimeStr } from '../utils/dateAndCalc.js';
 import { haptic } from '../utils/haptics.js';
+import { foodNutrition } from '../utils/mealAmounts.js';
 import { getRecentFoods } from '../utils/recentFoods.js';
-import { numberOptions } from '../utils/wheelOptions.js';
+import { numberOptions, withCurrentOption } from '../utils/wheelOptions.js';
 import { BottomSheet } from './CommonUI.jsx';
 import { WheelPickerSheet } from './WheelPickerSheet.jsx';
 
@@ -96,10 +97,9 @@ export function AddFoodBottomSheet({ open, mealType, selectedDate, todayStr, all
     return Math.max(0, Number(grams) || 0);
   }, [selectedFood, calcMode, portionCount, grams]);
 
-  const liveKcal = selectedFood ? Math.round((selectedFood.kcalPer100g * effectiveGrams) / 100) : 0;
-  const liveP = selectedFood ? Number((((selectedFood.protein || 0) * effectiveGrams) / 100).toFixed(1)) : 0;
-  const liveC = selectedFood ? Number((((selectedFood.carbs || 0) * effectiveGrams) / 100).toFixed(1)) : 0;
-  const liveF = selectedFood ? Number((((selectedFood.fat || 0) * effectiveGrams) / 100).toFixed(1)) : 0;
+  const { calories: liveKcal, protein: liveP, carbs: liveC, fat: liveF } = selectedFood
+    ? foodNutrition(selectedFood, effectiveGrams)
+    : { calories: 0, protein: 0, carbs: 0, fat: 0 };
 
   const handleConfirmAdd = () => {
     if (!selectedFood || effectiveGrams <= 0) return;
@@ -418,7 +418,7 @@ export function AddFoodBottomSheet({ open, mealType, selectedDate, todayStr, all
   );
 }
 
-export function AddWorkoutBottomSheet({ open, initialType, selectedDate, currentWeightKg, onClose, onAddWorkout }) {
+export function AddWorkoutBottomSheet({ open, initialType, editing, selectedDate, currentWeightKg, onClose, onAddWorkout }) {
   const [category, setCategory] = useState(initialType);
   const [selectedPreset, setSelectedPreset] = useState(WORKOUT_PRESETS.cardio[0]);
   const [intensity, setIntensity] = useState('medium');
@@ -428,14 +428,21 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
 
   useEffect(() => {
     if (open) {
-      setCategory(initialType);
-      setSelectedPreset(WORKOUT_PRESETS[initialType][0]);
-      setIntensity('medium');
-      setDurationMin(30);
-      setManualKcal(null);
+      const type = initialType === 'anaerobic' ? 'anaerobic' : 'cardio';
+      const presets = WORKOUT_PRESETS[type];
+      const existing = presets.find((preset) => preset.key === editing?.presetKey);
+      const legacyPreset = editing && {
+        key: editing.presetKey, name: editing.name,
+        met: { low: editing.met, medium: editing.met, high: editing.met }
+      };
+      setCategory(type);
+      setSelectedPreset(existing ?? legacyPreset ?? presets[0]);
+      setIntensity(editing?.intensity ?? 'medium');
+      setDurationMin(editing?.durationMin ?? 30);
+      setManualKcal(editing?.caloriesBurned ?? null);
       setPicker(null);
     }
-  }, [open, initialType]);
+  }, [open, initialType, editing]);
 
   const presets = WORKOUT_PRESETS[category] || WORKOUT_PRESETS.cardio;
   const activeMet = selectedPreset.met[intensity] ?? selectedPreset.met.medium;
@@ -454,7 +461,7 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
       open={open}
       inactive={Boolean(picker)}
       onClose={onClose}
-      title={category === 'cardio' ? '记录有氧训练' : '记录无氧训练'}
+      title={editing ? '编辑训练记录' : category === 'cardio' ? '记录有氧训练' : '记录无氧训练'}
       subtitle={`按当前体重 ${weight.toFixed(1)}kg 与 ACSM MET 公式实时计算`}
     >
       <div className="space-y-4">
@@ -466,6 +473,7 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
             <button
               key={t.id}
               onClick={() => {
+                if (category === t.id) return;
                 void haptic.tap();
                 setCategory(t.id);
                 setSelectedPreset(WORKOUT_PRESETS[t.id][0]);
@@ -488,6 +496,7 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
               <button
                 key={p.key}
                 onClick={() => {
+                  if (active) return;
                   void haptic.tap();
                   setSelectedPreset(p);
                   setManualKcal(null);
@@ -518,6 +527,7 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
               <button
                 key={opt.key}
                 onClick={() => {
+                  if (intensity === opt.key) return;
                   void haptic.tap();
                   setIntensity(opt.key);
                   setManualKcal(null);
@@ -597,7 +607,8 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
         <button
           onClick={() =>
             onAddWorkout({
-              date: selectedDate,
+              ...editing,
+              date: editing?.date ?? selectedDate,
               category,
               presetKey: selectedPreset.key,
               name: selectedPreset.name,
@@ -605,12 +616,12 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
               intensity,
               met: activeMet,
               caloriesBurned: finalKcal,
-              time: getCurrentTimeStr()
+              time: editing?.time ?? getCurrentTimeStr()
             })
           }
           className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[14px] font-bold shadow-sm shadow-emerald-200 active:scale-[0.98] transition"
         >
-          保存训练 (-{finalKcal} kcal)
+          {editing ? '保存修改' : '保存训练'} (-{finalKcal} kcal)
         </button>
       </div>
     </BottomSheet>
@@ -628,7 +639,9 @@ export function AddWorkoutBottomSheet({ open, initialType, selectedDate, current
           columns={[{
             id: 'value',
             label: pickingDuration ? '分钟' : 'kcal',
-            options: pickingDuration ? durationOptions : burnedCalorieOptions
+            options: pickingDuration
+              ? withCurrentOption(durationOptions, durationMin, '分钟')
+              : withCurrentOption(burnedCalorieOptions, finalKcal, 'kcal')
           }]}
           onClose={() => setPicker(null)}
           onConfirm={({ value }) => {

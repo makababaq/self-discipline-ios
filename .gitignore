@@ -3,6 +3,14 @@ node_modules/
 .qa/
 dist/
 build/
+# Keep personal Apple Health exports out of the public repository.
+apple_health_export/
+export.zip
+export.xml
+export_cda.xml
+导出.zip
+导出.xml
+导出_cda.xml
 .DS_Store
 *.local
 npm-debug.log*

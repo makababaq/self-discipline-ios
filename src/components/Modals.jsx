@@ -449,6 +449,7 @@ export function AddWorkoutBottomSheet({ open, initialType, editing, selectedDate
   const weight = currentWeightKg > 0 ? currentWeightKg : 60;
   const autoKcal = Math.round((activeMet * weight * durationMin) / 60);
   const finalKcal = manualKcal ?? autoKcal;
+  const energyMissing = Boolean(editing?.energyMissing && !finalKcal);
 
   function changeDuration(minutes) {
     if (minutes === durationMin) return;
@@ -599,8 +600,7 @@ export function AddWorkoutBottomSheet({ open, initialType, editing, selectedDate
             aria-label={`手动设置消耗热量，当前 ${finalKcal} 千卡`}
             className="flex items-center gap-1 shrink-0 bg-white border border-emerald-200 rounded-xl px-2 py-2 text-[16px] font-extrabold text-emerald-700 tabular-nums active:scale-95 transition"
           >
-            {finalKcal}
-            <span className="text-[11px] font-semibold text-emerald-600">kcal</span>
+            {energyMissing ? '补填热量' : <>{finalKcal}<span className="text-[11px] font-semibold text-emerald-600">kcal</span></>}
           </button>
         </div>
 
@@ -611,17 +611,18 @@ export function AddWorkoutBottomSheet({ open, initialType, editing, selectedDate
               date: editing?.date ?? selectedDate,
               category,
               presetKey: selectedPreset.key,
-              name: selectedPreset.name,
+              name: editing?.source === 'appleHealth' && selectedPreset.key === editing.presetKey ? editing.name : selectedPreset.name,
               durationMin,
               intensity,
               met: activeMet,
               caloriesBurned: finalKcal,
+              ...(editing?.source === 'appleHealth' && { energyMissing }),
               time: editing?.time ?? getCurrentTimeStr()
             })
           }
           className="w-full py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[14px] font-bold shadow-sm shadow-emerald-200 active:scale-[0.98] transition"
         >
-          {editing ? '保存修改' : '保存训练'} (-{finalKcal} kcal)
+          {editing ? '保存修改' : '保存训练'}{!energyMissing && ` (-${finalKcal} kcal)`}
         </button>
       </div>
     </BottomSheet>

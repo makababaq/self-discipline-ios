@@ -29,6 +29,7 @@ export function captureDailyTargets(data, todayStr) {
     });
     const restDay = getTrainingSchedule(data.trainingPlan, cycleStartDate, date).status === 'rest';
     snapshots[date] = { weightKg, targetCalories, goalMode, recommendedWater, macros, restDay };
+    if (weights[weightIndex - 1]?.source === 'appleHealth') snapshots[date].healthWeight = true;
   }
   return { ...data, targetSnapshots: snapshots };
 }

@@ -14,6 +14,7 @@ import { RecordPage } from './pages/RecordPage.jsx';
 import { SettingsPage } from './pages/SettingsPage.jsx';
 import { initNativeUI, isMealTemplate, storageService } from './services/storageService.js';
 import { calculateAutoTargets } from './utils/calorieCalc.js';
+import { mergeHealthRows } from './utils/appleHealth.js';
 import { addDays, diffDays, formatDurationShort, getCurrentTimeStr, toLocalDateStr, uid } from './utils/dateAndCalc.js';
 import { haptic } from './utils/haptics.js';
 import { mealItem } from './utils/mealAmounts.js';
@@ -190,7 +191,6 @@ function Tracker({ initialData }) {
 
     // 4. 上一日睡眠（优先取今日起床主睡眠，否则取最近一次主睡眠）
     const mainSleeps = sleepLogs.filter((s) => !s.isNap);
-    const sleepMinutes = sleepLogs.reduce((sum, sleep) => sleep.date === todayStr ? sum + sleep.durationMin : sum, 0);
     const lastSleep =
       mainSleeps.find((s) => s.date === todayStr) ||
       [...mainSleeps].sort((a, b) => b.date.localeCompare(a.date))[0] ||
@@ -214,14 +214,13 @@ function Tracker({ initialData }) {
       todayWater,
       waterPercent,
       lastSleep,
-      sleepMinutes,
       latestWeight,
       hasWeightRecord: weightHistory.length > 0,
       weightDelta
     };
   }, [data, latestWeight, targets.recommendedWater, todayStr, weightHistory]);
 
-  const { brief, quote } = useDailyAi({ data, todayStr, targets, stats: overviewStats, trainingToday, activeTab, setData });
+  const { brief, quote } = useDailyAi({ data, todayStr, stats: overviewStats, trainingToday, activeTab, setData });
 
   const changeTab = (tab) => {
     if (tab === activeTab) return;
@@ -343,10 +342,11 @@ function Tracker({ initialData }) {
       return;
     }
     const entry = { id: uid('wt'), date, weightKg: val, tag, time: getCurrentTimeStr() };
-    setData((prev) => ({
-      ...prev,
-      weightLogs: [...prev.weightLogs.filter((w) => w.date !== date), entry]
-    }));
+    setData((prev) => {
+      const original = prev.weightLogs.find((w) => w.date === date);
+      const next = original?.source === 'appleHealth' ? { ...original, weightKg: val, tag } : entry;
+      return { ...prev, weightLogs: [...prev.weightLogs.filter((w) => w.date !== date), next] };
+    });
     showToast(`已记录体重 ${val.toFixed(1)} kg`);
   };
 
@@ -517,6 +517,12 @@ function Tracker({ initialData }) {
         {activeTab === 'settings' && (
           <SettingsPage
             settings={data.settings}
+            healthData={data}
+            onImportHealth={(rows) => {
+              setData((previous) => mergeHealthRows(previous, rows));
+              void haptic.tap();
+              showToast(`已导入 ${rows.length} 条健康记录`);
+            }}
             targets={targets}
             currentWeight={latestWeight}
             customFoods={data.customFoods}

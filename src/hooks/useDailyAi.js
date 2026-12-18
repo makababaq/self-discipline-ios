@@ -2,11 +2,18 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchDailyBrief, fetchDailyQuote } from '../utils/aiService.js';
 import { toLocalDateStr } from '../utils/dateAndCalc.js';
 import { getDisciplineProgress } from '../utils/disciplineProgress.js';
+import { manualHealthStats } from '../utils/appleHealth.js';
+import { calculateAutoTargets } from '../utils/calorieCalc.js';
 
-export function useDailyAi({ data, todayStr, targets, stats, trainingToday, activeTab, setData }) {
+export function useDailyAi({ data, todayStr, stats, trainingToday, activeTab, setData }) {
   const { aiConfig, aiCache, settings } = data;
   const { dailyBrief, dailyQuote } = aiCache;
-  const { todayIntake, todayBurned, netCalories, todayMeals, todayMacros, sleepMinutes } = stats;
+  const { todayIntake, todayMeals, todayMacros } = stats;
+  const { currentWeight, todayBurned, sleepMinutes } = useMemo(() => manualHealthStats(data, todayStr),
+    [data.weightLogs, data.sleepLogs, data.workoutLogs, settings.profile, todayStr]);
+  const targets = useMemo(() => calculateAutoTargets({ ...settings.profile, currentWeight }),
+    [settings.profile, currentWeight]);
+  const netCalories = todayIntake - todayBurned;
   const visible = aiConfig.enabled && Boolean(aiConfig.apiKey.trim());
   const configured = visible && Boolean(aiConfig.baseUrl.trim() && aiConfig.model.trim());
   const hasBriefData = todayMeals.length > 0 || sleepMinutes > 0;
@@ -71,7 +78,11 @@ export function useDailyAi({ data, todayStr, targets, stats, trainingToday, acti
   useEffect(() => {
     if (activeTab !== 'planning' || !configured || dailyQuote.date === todayStr || quoteAttemptDate.current === todayStr) return;
 
-    const { streak } = getDisciplineProgress(data, targets, todayStr);
+    // Omit streaks that may reflect imported workouts or weight-based targets.
+    const hasHealthData = data.workoutLogs.some((entry) => entry.source === 'appleHealth') ||
+      data.weightLogs.some((entry) => entry.source === 'appleHealth') ||
+      Object.values(data.targetSnapshots).some((snapshot) => snapshot.healthWeight);
+    const streak = hasHealthData ? null : getDisciplineProgress(data, targets, todayStr).streak;
     const todayTrainingText = trainingToday.day?.parts.join(' · ') || '周期尚未开始';
     // Reserve today's cache entry before starting the request, including when the provider fails.
     quoteAttemptDate.current = todayStr;

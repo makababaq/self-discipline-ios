@@ -4,6 +4,7 @@ const config: CapacitorConfig = {
   appId: 'com.selfdiscipline.tracker',
   appName: '自律日记',
   webDir: 'dist',
+  loggingBehavior: 'none',
   ios: {
     contentInset: 'never',
     scrollEnabled: false,

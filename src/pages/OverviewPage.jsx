@@ -3,18 +3,19 @@ import { SLEEP_QUALITY_LABELS } from '../data/exercisePresets.js';
 import { formatChineseHeaderDate, formatDurationShort } from '../utils/dateAndCalc.js';
 import { CalorieRing } from '../components/CommonUI.jsx';
 
-function TodayTrainingHint({ training, workoutLogged, todayBurned, onOpenTraining }) {
+function TodayTrainingHint({ training, workoutLogged, todayBurned, hasUnknownEnergy, onOpenTraining }) {
+  const energy = hasUnknownEnergy ? '（热量待补充）' : `（-${todayBurned} kcal）`;
   let text;
   let Icon;
   if (training.status === 'upcoming') {
     text = `训练循环将在 ${training.daysUntilStart} 天后开始`;
     Icon = Clock;
   } else if (training.status === 'rest') {
-    text = workoutLogged ? `休息日加练（-${todayBurned} kcal）` : '今日休息日 · 好好恢复与拉伸';
+    text = workoutLogged ? `休息日加练${energy}` : '今日休息日 · 好好恢复与拉伸';
     Icon = workoutLogged ? CircleCheck : Moon;
   } else {
     const parts = training.day.parts.join(' · ');
-    text = workoutLogged ? `今日已完成 · ${parts}（-${todayBurned} kcal）` : `今日训练：${parts}`;
+    text = workoutLogged ? `今日已完成 · ${parts}${energy}` : `今日训练：${parts}`;
     Icon = workoutLogged ? CircleCheck : Dumbbell;
   }
 
@@ -131,6 +132,7 @@ export function OverviewPage({
               training={trainingToday}
               workoutLogged={stats.todayWorkouts.length > 0}
               todayBurned={stats.todayBurned}
+              hasUnknownEnergy={stats.todayWorkouts.some((log) => log.energyMissing)}
               onOpenTraining={() => onJumpRecord('workout')}
             />
           </div>
@@ -272,7 +274,7 @@ export function OverviewPage({
             <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 border border-indigo-100 text-indigo-600">
               <Star className="w-3 h-3 fill-indigo-500 text-indigo-500" />
               <span className="text-[11px] font-bold tabular-nums">
-                {stats.lastSleep.quality}.0 · {SLEEP_QUALITY_LABELS[stats.lastSleep.quality] || '良好'}
+                {stats.lastSleep.quality ? `${stats.lastSleep.quality}.0 · ${SLEEP_QUALITY_LABELS[stats.lastSleep.quality]}` : '未评分'}
               </span>
             </div>
           ) : (

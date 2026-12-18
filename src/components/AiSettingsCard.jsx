@@ -93,7 +93,7 @@ export function AiSettingsCard({ aiConfig, onUpdateAiConfig }) {
           <span aria-hidden="true" className={`absolute left-1 top-1 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${aiConfig.enabled ? 'translate-x-5' : ''}`} />
         </button>
       </div>
-      <p className="text-[11px] leading-relaxed text-slate-500">开启后，相关记录摘要与饮食估算内容会发送到所选服务商。</p>
+      <p className="text-[11px] leading-relaxed text-slate-500">开启后，相关记录摘要与饮食估算内容会发送到所选服务商。Apple 健康导入的记录不参与 AI 简评。</p>
 
       <div role="group" aria-label="AI 服务商" className="flex gap-2 overflow-x-auto overscroll-x-none no-scrollbar pb-1">
         {AI_PROVIDER_PRESETS.map((option) => (

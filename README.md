@@ -13,6 +13,15 @@
 
 档案、记录和套餐保存在本机。设置页导出的 JSON 备份包含套餐和历史目标，不含 AI 服务的 API Key。
 
+## 从 Apple 健康导入
+
+进入「设置 → Apple 健康」，选择体重、睡眠、训练中的一项或多项，默认读取近 7 天。可先预览，勾选需要的记录后再确认。每次导入都由你发起，不会向 Apple 健康写入数据。
+
+- **授权读取**。在支持 HealthKit 的 iPhone 上点「授权并读取」，训练消耗需要读取活动能量。使用 [LiveContainer](https://github.com/LiveContainer/LiveContainer) 时，授权取决于宿主签名，容器内的应用可能共享权限。请只在可信环境中授权。
+- **本地文件**。在 iPhone「健康 → 摘要 → 头像」中选择[导出所有健康数据](https://support.apple.com/zh-cn/guide/iphone/iph5ede58c3d/ios)，存到「我的 iPhone」。回到日记点「从文件导入 ZIP / XML」，选原始 ZIP 或解压后的 `export.xml`（部分设备为 `导出.xml`）。这条路径无需 HealthKit 权限。原始文件含完整健康历史，请妥善保管。
+
+导入按本机日期归档，每天取最后一次体重。睡眠按醒来日归档，合并重叠阶段并扣除清醒时间。训练缺少能量时先记录时长，可到记录页补填。日记会跳过已有的同日体重、主睡眠及时间重叠的重复训练。导入记录保存在本机，包含在日记备份里，不参与 AI 简评。
+
 ## 食物参考值
 
 本次新增的食材参考 [USDA FoodData Central 的 SR Legacy 数据](https://fdc.nal.usda.gov/download-datasets/)。部分中式餐食参考香港食物安全中心的[点心研究](https://www.cfs.gov.hk/english/programme/programme_rafs/files/20070227_ra_dim_sum_pdf_full_e.pdf)和[粥粉面饭研究](https://www.cfs.gov.hk/sc_chi/programme/programme_rafs/files/congee_rice_and_noodles_c.pdf)。营养值按每 100 克可食部分计算。每份重量是估算值，实际用料和份量因做法而异。

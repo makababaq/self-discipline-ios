@@ -39,6 +39,7 @@ export const MEAL_SECTIONS = [
 export const SLEEP_TAG_OPTIONS = ['入睡快', '深度好', '起夜', '熬夜', '精力充沛', '多梦'];
 
 export const SLEEP_QUALITY_LABELS = {
+  0: '未评分',
   1: '很差',
   2: '较差',
   3: '一般',

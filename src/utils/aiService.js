@@ -252,7 +252,8 @@ function nonnegativeNumber(value, fallback = 0) {
 
 // 4. 规划页：每日一句鼓励
 export async function fetchDailyQuote(aiConfig, context) {
-  const prompt = `今天是「${context.planName}」第 ${context.currentDay}/${context.totalDays} 天，当前目标为${context.goalLabel}，今日训练安排是「${context.todayTrainingText}」，已连续达标 ${context.streakDays} 天。
+  const streak = context.streakDays == null ? '' : `，已连续达标 ${context.streakDays} 天`;
+  const prompt = `今天是「${context.planName}」第 ${context.currentDay}/${context.totalDays} 天，当前目标为${context.goalLabel}，今日训练安排是「${context.todayTrainingText}」${streak}。
 请写一句今日自律短语：
 1. 严格 25 字以内，纯文本，不加引号、不加署名、不带 Emoji。
 2. 风格克制沉静、有节奏感，拒绝浮夸鸡汤和感叹号堆砌。`.trim();

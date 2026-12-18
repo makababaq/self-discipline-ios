@@ -163,8 +163,10 @@ export function RecordPage({
   const mainSleep = daySleeps.find((entry) => !entry.isNap);
   const sleep = draft ?? (isNap ? defaultNap : mainSleep ?? defaultMainSleep);
   const { bedtime, wakeTime, quality: sleepQuality, tags: sleepTags } = sleep;
-  const previewSleepMin = calcSleepMinutes(bedtime, wakeTime);
-  const invalidNap = isNap && (previewSleepMin < 10 || previewSleepMin > 180);
+  const imported = sleep.source === 'appleHealth' && daySleeps.find((entry) => entry.id === sleep.id);
+  const unchangedTimes = imported && bedtime === imported.bedtime && wakeTime === imported.wakeTime;
+  const previewSleepMin = unchangedTimes ? imported.durationMin : calcSleepMinutes(bedtime, wakeTime);
+  const invalidNap = isNap && !unchangedTimes && (previewSleepMin < 10 || previewSleepMin > 180);
 
   useEffect(() => {
     setIsNap(false);
@@ -209,7 +211,9 @@ export function RecordPage({
     setPicker({
       title,
       initialValues: { hour, minute },
-      columns: timeColumns,
+      columns: minute % 5 === 0 ? timeColumns : [
+        timeColumns[0], { ...timeColumns[1], options: numberOptions(0, 59, padTime) }
+      ],
       onConfirm: ({ hour, minute }) => {
         const value = `${padTime(hour)}:${padTime(minute)}`;
         const next = { ...sleep, [field]: value };
@@ -222,7 +226,7 @@ export function RecordPage({
   const openNapDurationPicker = () => setPicker({
     title: '午睡时长',
     initialValues: { duration: previewSleepMin },
-    columns: napColumns,
+    columns: [{ ...napColumns[0], options: withCurrentOption(napColumns[0].options, previewSleepMin, '分钟') }],
     onConfirm: ({ duration }) => setDraft({ ...sleep, wakeTime: wakeAfter(bedtime, duration) })
   });
 
@@ -521,7 +525,9 @@ export function RecordPage({
               </div>
             </div>
             <div className="pl-4">
-              <p className="text-[11px] text-slate-400 font-medium">训练总消耗</p>
+              <p className="text-[11px] text-slate-400 font-medium">
+                {dayWorkouts.some((w) => w.energyMissing) ? '训练消耗（仅已知）' : '训练总消耗'}
+              </p>
               <div className="flex items-baseline gap-1 mt-1">
                 <span className="text-[28px] font-extrabold text-emerald-600 tabular-nums leading-none">
                   {totalWorkoutKcal}
@@ -584,13 +590,15 @@ export function RecordPage({
                       <span className="min-w-0 flex-1">
                         <span className="block text-[13px] font-bold text-slate-900 truncate">{w.name}</span>
                         <span className="block text-[11px] text-slate-400 tabular-nums">
-                          {w.durationMin}分钟 · {intLabel} · MET {w.met}
+                          {w.durationMin}分钟 · {w.source === 'appleHealth' ? 'Apple 健康' : `${intLabel} · MET ${w.met}`}
                         </span>
                       </span>
-                      <span className="shrink-0 text-[14px] font-extrabold text-emerald-600 tabular-nums">
-                        -{w.caloriesBurned}
-                        <span className="text-[10px] font-normal text-slate-400 ml-0.5">kcal</span>
-                      </span>
+                      {w.energyMissing ? <span className="text-[11px] text-slate-500">热量未知</span> : (
+                        <span className="shrink-0 text-[14px] font-extrabold text-emerald-600 tabular-nums">
+                          -{w.caloriesBurned}
+                          <span className="text-[10px] font-normal text-slate-400 ml-0.5">kcal</span>
+                        </span>
+                      )}
                     </EditableLog>
                   );
                 })}
@@ -744,7 +752,7 @@ export function RecordPage({
                       </span>
                       <span className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500">
                         <span className="font-semibold text-amber-500">{'★'.repeat(s.quality)}</span>
-                        <span className="mr-auto text-slate-400">{SLEEP_QUALITY_LABELS[s.quality]}</span>
+                        <span className="mr-auto text-slate-400">{SLEEP_QUALITY_LABELS[s.quality]}{s.source === 'appleHealth' && ' · Apple 健康'}</span>
                         {(s.tags || []).map((t) => (
                           <span key={t} className="px-1.5 py-0.5 rounded bg-white text-indigo-600 border border-indigo-100">
                             {t}
